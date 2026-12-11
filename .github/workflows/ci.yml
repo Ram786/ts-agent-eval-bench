@@ -1,0 +1,38 @@
+name: Verify Benchmark Suite
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify-all:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify LF line endings
+        run: node harness/normalize_lf.mjs --check
+
+      - name: Build ts-eval-base image
+        run: npm run build-base
+
+      - name: Static leak and SHA-256 integrity lint
+        run: npm run lint-leaks
+
+      - name: Run all 9 air-gapped verification trials
+        run: npm run verify-all
+
+      - name: Upload trial results on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trial-results
+          path: results/

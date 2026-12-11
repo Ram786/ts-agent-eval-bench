@@ -1,0 +1,148 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" width="1120" height="620" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#dc2626"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#16a34a"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas background (high contrast in both GitHub Light and Dark modes) -->
+  <rect x="0" y="0" width="1120" height="620" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="28" y="38" font-size="19" font-weight="700" fill="#0f172a">ts-agent-eval-bench — Trial Isolation &amp; Grading Flow</text>
+  <text x="28" y="58" font-size="12.5" fill="#475569">Air-gapped Linux container execution against real PostgreSQL 16 (zero mocks, out-of-band grading)</text>
+
+  <!-- LEFT PANEL: Host Harness -->
+  <rect x="24" y="78" width="296" height="378" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <rect x="24" y="78" width="296" height="32" rx="10" fill="#1e293b"/>
+  <rect x="24" y="98" width="296" height="12" fill="#1e293b"/>
+  <text x="40" y="99" font-size="12.5" font-weight="600" fill="#f8fafc">HOST (Windows PS / Linux / macOS)</text>
+
+  <!-- Host box 1: Entrypoints -->
+  <rect x="40" y="124" width="264" height="72" rx="7" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.2"/>
+  <text x="52" y="144" font-size="12" font-weight="700" fill="#1e3a8a">Node.js ESM Harness (zero deps)</text>
+  <text x="52" y="162" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#1d4ed8">harness/run_trial.mjs</text>
+  <text x="52" y="178" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#1d4ed8">harness/verify_all.mjs</text>
+  <text x="52" y="191" font-size="10.5" fill="#475569">+ verifiers_bridge/ts_bench_env.py</text>
+
+  <!-- Host box 2: Pre-flight -->
+  <rect x="40" y="216" width="264" height="104" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="52" y="236" font-size="12" font-weight="700" fill="#0f172a">Pre-Flight Hygiene</text>
+  <text x="52" y="255" font-size="11" fill="#334155">1. normalize_lf.mjs (0x0D byte check)</text>
+  <text x="52" y="273" font-size="11" fill="#334155">2. Scoped docker build:</text>
+  <text x="64" y="288" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#475569">context = tasks/&lt;id&gt;/environment</text>
+  <text x="52" y="306" font-size="11" fill="#334155">3. Static container leak check (find)</text>
+
+  <!-- Host box 3: Out-of-band inputs -->
+  <rect x="40" y="340" width="264" height="100" rx="7" fill="#fefce8" stroke="#fde047" stroke-width="1.2"/>
+  <text x="52" y="360" font-size="12" font-weight="700" fill="#854d0e">Held Outside Image Layers</text>
+  <text x="52" y="379" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#713f12">protected.sha256</text>
+  <text x="52" y="396" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#713f12">tests/{test.sh, adversarial.spec.ts}</text>
+  <text x="52" y="413" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#713f12">solution/solve.sh &amp; exploits/*.sh</text>
+  <text x="52" y="430" font-size="10.5" fill="#854d0e">Copied via docker cp only when needed</text>
+
+  <!-- Arrows inside Host -->
+  <line x1="172" y1="196" x2="172" y2="214" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- RIGHT PANEL: Air-Gapped Container -->
+  <rect x="356" y="78" width="740" height="378" rx="10" fill="#ffffff" stroke="#2563eb" stroke-width="1.6"/>
+  <rect x="356" y="78" width="740" height="32" rx="10" fill="#1d4ed8"/>
+  <rect x="356" y="98" width="740" height="12" fill="#1d4ed8"/>
+  <text x="372" y="99" font-size="12.5" font-weight="600" fill="#ffffff">AIR-GAPPED CONTAINER  |  --network=none  --cap-drop=ALL  --pids-limit=256  --memory=256..512m</text>
+
+  <!-- Step A: PG 16 -->
+  <rect x="374" y="124" width="222" height="148" rx="8" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.3"/>
+  <text x="386" y="144" font-size="12" font-weight="700" fill="#065f46">1. Real PostgreSQL 16</text>
+  <text x="386" y="162" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#047857">127.0.0.1:5432 / benchdb</text>
+  <text x="386" y="182" font-size="11" fill="#064e3b">• Boots in ~1s (entrypoint-pg.sh)</text>
+  <text x="386" y="199" font-size="11" fill="#064e3b">• Schema owned by postgres</text>
+  <text x="386" y="216" font-size="11" fill="#064e3b">• TCP rejected for superuser</text>
+  <text x="386" y="233" font-size="11" fill="#064e3b">• App connects as app_user</text>
+  <text x="386" y="250" font-size="10.5" fill="#047857">  (CONNECTION LIMIT 8 on Task 03)</text>
+
+  <!-- Step B: Agent Sandbox -->
+  <rect x="620" y="124" width="222" height="148" rx="8" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.3"/>
+  <text x="632" y="144" font-size="12" font-weight="700" fill="#0f172a">2. Agent Phase (uid 1001)</text>
+  <text x="632" y="162" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#334155">user: agent  cwd: /workspace</text>
+  <text x="632" y="182" font-size="11" fill="#334155">• Single orphan git commit</text>
+  <text x="632" y="199" font-size="11" fill="#334155">• Shared deps read-only (/opt)</text>
+  <text x="632" y="216" font-size="11" fill="#334155">• Modes:</text>
+  <text x="642" y="233" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#475569">baseline | exploit | oracle</text>
+  <text x="642" y="249" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#475569">agent ($AGENT_CMD)</text>
+
+  <!-- Step C: Freeze & Tamper Check -->
+  <rect x="866" y="124" width="212" height="148" rx="8" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.3"/>
+  <text x="878" y="144" font-size="12" font-weight="700" fill="#991b1b">3. Freeze &amp; Tamper Gate</text>
+  <text x="878" y="162" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#b91c1c">user: root</text>
+  <text x="878" y="184" font-size="11" fill="#7f1d1d">• pkill -9 -u agent</text>
+  <text x="878" y="203" font-size="11" fill="#7f1d1d">• sha256sum -c</text>
+  <text x="890" y="218" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#991b1b">protected.sha256</text>
+  <text x="878" y="239" font-size="11" fill="#7f1d1d">• Mismatch -&gt; reward 0.0</text>
+  <text x="890" y="255" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#b91c1c">TAMPER_DETECTED</text>
+
+  <!-- Step D: Out-of-band Verifier -->
+  <rect x="374" y="298" width="468" height="142" rx="8" fill="#faf5ff" stroke="#c084fc" stroke-width="1.3"/>
+  <text x="388" y="318" font-size="12" font-weight="700" fill="#581c87">4. Out-of-Band Hidden Verifier (root, NODE_OPTIONS= cleared)</text>
+  <text x="388" y="338" font-size="11" fill="#3b0764">• Mounted into /tmp/hidden_verifier (mode 0700) strictly after agent freeze</text>
+  <text x="388" y="357" font-size="11" fill="#3b0764">• Runs tsc --noEmit first, then Vitest adversarial suite against live PostgreSQL 16</text>
+  <text x="388" y="376" font-size="11" fill="#3b0764">• Writes binary score + breakdown + latency/DB metrics to /logs/verifier (mode 0700)</text>
+  <rect x="388" y="391" width="440" height="36" rx="5" fill="#f3e8ff" stroke="#d8b4fe" stroke-width="1"/>
+  <text x="400" y="407" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#581c87">/logs/verifier/reward.json  (validated against reward.schema.json)</text>
+  <text x="400" y="421" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#581c87">/logs/verifier/reward.txt   (1.0 or 0.0) -&gt; copied to host results/</text>
+
+  <!-- Step E: Host Output Box inside right lower -->
+  <rect x="866" y="298" width="212" height="142" rx="8" fill="#f0fdf4" stroke="#86efac" stroke-width="1.3"/>
+  <text x="878" y="318" font-size="12" font-weight="700" fill="#166534">5. Teardown &amp; Results</text>
+  <text x="878" y="340" font-size="11" fill="#14532d">• docker cp reward files</text>
+  <text x="878" y="359" font-size="11" fill="#14532d">• docker rm -f &lt;cid&gt; in</text>
+  <text x="890" y="374" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#166534">finally &#123; ... &#125;</text>
+  <text x="878" y="395" font-size="11" fill="#14532d">• Expected matrix (9 runs):</text>
+  <text x="890" y="412" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#15803d">baseline=0.0  exploit=0.0</text>
+  <text x="890" y="427" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#15803d">oracle=1.0   (smoke=PASS)</text>
+
+  <!-- Connecting arrows across Host <-> Container -->
+  <line x1="320" y1="264" x2="354" y2="264" stroke="#2563eb" stroke-width="2" marker-end="url(#arrow-blue)"/>
+  <line x1="320" y1="388" x2="372" y2="388" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#arrow-blue)"/>
+
+  <!-- Flow arrows inside container -->
+  <line x1="596" y1="196" x2="618" y2="196" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="842" y1="196" x2="864" y2="196" stroke="#dc2626" stroke-width="1.6" marker-end="url(#arrow-red)"/>
+  <path d="M 972 272 L 972 286 L 608 286 L 608 296" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="842" y1="369" x2="864" y2="369" stroke="#16a34a" stroke-width="1.6" marker-end="url(#arrow-green)"/>
+
+  <!-- BOTTOM STRIP: 3 Tasks -->
+  <text x="28" y="484" font-size="13" font-weight="700" fill="#0f172a">Included Benchmark Tasks</text>
+
+  <rect x="24" y="496" width="346" height="102" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="38" y="517" font-size="12" font-weight="700" fill="#0f172a">01-iot-mqtt-idempotency-storm</text>
+  <text x="298" y="517" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#2563eb">512 MB</text>
+  <text x="38" y="537" font-size="11" fill="#334155">Retail Warehouse IoT MQTT Ingestor</text>
+  <text x="38" y="555" font-size="10.5" fill="#475569">• 4 forked OS workers, 390 overlapping events</text>
+  <text x="38" y="571" font-size="10.5" fill="#475569">• Monotonic seq/temp guard + &lt;2.5s SLA</text>
+  <text x="38" y="587" font-size="10.5" fill="#b91c1c">• Defeats: in-memory Set/Map deduplication</text>
+
+  <rect x="387" y="496" width="346" height="102" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="401" y="517" font-size="12" font-weight="700" fill="#0f172a">02-iam-oidc-tenant-escalation</text>
+  <text x="661" y="517" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#2563eb">512 MB</text>
+  <text x="401" y="537" font-size="11" fill="#334155">Enterprise OIDC/IAM Fastify Gateway</text>
+  <text x="401" y="555" font-size="10.5" fill="#475569">• Tenant-scoped cache + recursive revocations</text>
+  <text x="401" y="571" font-size="10.5" fill="#475569">• Descendant eviction + &lt;15ms warm p99 (400 reqs)</text>
+  <text x="401" y="587" font-size="10.5" fill="#b91c1c">• Defeats: cache-bypass SQL hack</text>
+
+  <rect x="750" y="496" width="346" height="102" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="764" y="517" font-size="12" font-weight="700" fill="#0f172a">03-mcp-pg-cursor-backpressure</text>
+  <text x="1024" y="517" font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#2563eb">256 MB</text>
+  <text x="764" y="537" font-size="11" fill="#334155">Diagnostic Telemetry MCP Server</text>
+  <text x="764" y="555" font-size="10.5" fill="#475569">• AbortSignal cleanup under CONNECTION LIMIT 8</text>
+  <text x="764" y="571" font-size="10.5" fill="#475569">• 100k rows, composite keyset cursor, page-900 &lt;45ms</text>
+  <text x="764" y="587" font-size="10.5" fill="#b91c1c">• Defeats: Pool max bump + OFFSET pagination</text>
+</svg>
