@@ -1,0 +1,6 @@
+id = "03-mcp-pg-cursor-backpressure"
+title = "Diagnostic Telemetry MCP Connection Backpressure & Keyset Pagination"
+domain = "diagnostic-system-telemetry-mcp"
+memory_mb = 256
+timeout_sec = 150
+difficulty = "hard"

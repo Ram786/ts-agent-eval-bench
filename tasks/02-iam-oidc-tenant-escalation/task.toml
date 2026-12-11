@@ -1,0 +1,6 @@
+id = "02-iam-oidc-tenant-escalation"
+title = "Enterprise OIDC/IAM Tenant Escalation & Cache Invalidation"
+domain = "enterprise-oidc-iam"
+memory_mb = 512
+timeout_sec = 120
+difficulty = "hard"

@@ -1,0 +1,6 @@
+id = "01-iot-mqtt-idempotency-storm"
+title = "Retail Warehouse IoT MQTT Idempotency Storm"
+domain = "retail-warehouse-iot"
+memory_mb = 512
+timeout_sec = 120
+difficulty = "hard"
