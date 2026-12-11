@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ts-agent-eval-bench.local/schemas/reward.schema.json",
+  "title": "Evaluation Trial Reward",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["reward", "passed", "task_id", "reason"],
+  "properties": {
+    "reward": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "passed": {
+      "type": "boolean"
+    },
+    "task_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "score_breakdown": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "number",
+        "minimum": 0.0,
+        "maximum": 1.0
+      }
+    },
+    "metrics": {
+      "type": "object"
+    },
+    "timestamp": {
+      "type": "string"
+    }
+  }
+}
