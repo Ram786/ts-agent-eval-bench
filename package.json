@@ -1,6 +1,6 @@
 {
   "name": "ts-agent-eval-bench",
-  "version": "1.0.0",
+  "version": "0.2.0",
   "description": "Air-gapped TypeScript & PostgreSQL distributed-systems benchmark suite for AI coding agents",
   "license": "MIT",
   "type": "module",
@@ -12,6 +12,8 @@
     "build-base": "node harness/build_base.mjs",
     "lint-leaks": "node harness/lint_leaks.mjs",
     "trial": "node harness/run_trial.mjs",
-    "verify-all": "node harness/verify_all.mjs"
+    "verify-all": "node harness/verify_all.mjs",
+    "verify-hardening": "node harness/verify_hardening.mjs",
+    "verify-ci": "node harness/verify_ci.mjs"
   }
 }

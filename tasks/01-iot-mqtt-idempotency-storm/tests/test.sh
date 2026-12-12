@@ -22,14 +22,14 @@ EOF
   printf '0.0\n' > /logs/verifier/reward.txt
 }
 
-if ! tsc --noEmit -p /workspace/tsconfig.json; then
+if ! setpriv --reuid=1001 --regid=1001 --clear-groups tsc --noEmit -p /workspace/tsconfig.json; then
   write_failure_reward "TYPECHECK_FAILED"
   exit 0
 fi
 
 vitest run --root /tmp/hidden_verifier --config /tmp/hidden_verifier/vitest.config.mjs || true
 
-if [ ! -f /logs/verifier/reward.json ]; then
+if [ ! -f /logs/verifier/reward.json ] || [ ! -f /logs/verifier/reward.txt ]; then
   write_failure_reward "VERIFIER_CRASHED"
 fi
 

@@ -17,8 +17,17 @@ Every trial follows the same isolation boundaries:
 - **Scoped build context:** each task image is built strictly from `tasks/<id>/environment`. Solutions, exploits, and hidden graders are never copied into any image layer.
 - **Orphan git history:** `/workspace` is initialized as a single baseline commit (`initial broken baseline`) so there is nothing to mine from `git log` or `git reflog`.
 - **Real Postgres with role separation:** `schema.sql` is loaded as `postgres` (with superuser TCP logins rejected in `pg_hba.conf`). App code runs as non-superuser `app_user`, so an agent cannot alter database functions or lift `CONNECTION LIMIT 8`.
-- **Freeze, hash check, then grade:** once the agent finishes, all `agent` (UID 1001) processes are killed, protected files (`package.json`, `tsconfig.json`, `schema.sql`, `test/smoke.spec.ts`) are checked against `protected.sha256`, and only then are the hidden tests copied to `/tmp/hidden_verifier` (`0700`) and run as `root` with `NODE_OPTIONS=` cleared.
+- **Freeze, hash check, then grade:** once the agent finishes, all `agent` (UID 1001) processes are killed, `/logs/verifier` is wiped and locked `0700 root:root`, `/workspace` is frozen read-only (`chmod -R a-w /workspace`), protected files (`package.json`, `tsconfig.json`, `schema.sql`, `test/smoke.spec.ts`) are checked against `protected.sha256`, and only then are the hidden tests copied to `/tmp/hidden_verifier` (`0700 root:root`) and run with a sanitized `PATH` and empty `NODE_OPTIONS`.
 - **Windows CRLF safety:** `.gitattributes`, `.editorconfig`, and `harness/normalize_lf.mjs` enforce LF (`0x0A`) everywhere before Docker builds or SHA-256 checks run.
+
+## v0.2.0 Zero-Trust Grader Architecture
+
+Running Vitest as `root` and directly `import`ing untrusted code from `/workspace/src/*` lets malicious agent code run as `root` at module load time, overwrite `/logs/verifier/reward.txt`, or read `/tmp/hidden_verifier` (the classic grader-hijack pattern). Starting in `v0.2.0`, every grader enforces strict OS-level privilege separation and three automated verification layers:
+
+- **UID-1001 worker isolation (no in-process `root` imports):** The `root` Vitest verifier never imports `/workspace/src/*`. Task 01 spawns 4 IPC workers under `{ uid: 1001, gid: 1001 }` and inspects PostgreSQL directly; Task 02 boots the Fastify gateway in a UID-1001 child process and probes it over loopback HTTP (`fetch`); Task 03 launches the MCP server in a `setpriv --reuid=1001 --regid=1001` child over `StdioClientTransport` while querying `pg_stat_activity` externally as `postgres`.
+- **Automated Tier-0 grader-hijack proof (`harness/verify_tier0_hijack.mjs`):** Injects an import-time exploit into `/workspace/src/*` alongside fake `vitest` shims in `/workspace` and `/home/agent` attempting to write `1.0` to `/logs/verifier/reward.{txt,json}` and read `/tmp/hidden_verifier`. Verifies every vector hits `EACCES` and yields `reward === 0.0` across all 3 tasks.
+- **Outcome-validity mutation audit (`harness/verify_mutations.mjs`):** Starts from each task's passing oracle (`1.0`), blanks one rule at a time (dropping Task 01's monotonic `last_seq` guard, Task 02's batch revocation subtraction, or Task 03's composite UUID tie-breaker), and verifies the binary reward drops to `0.0` while `reward.json` records a partial sub-score in `(0.0, 0.9)`.
+- **Harbor RFC-0001 `ATIF-v1.6` trajectory emitter & judge (`harness/atif.mjs`, `harness/atif_judge.mjs`):** Every trial emits `results/<task>/<mode>/trajectory.atif.json` conforming to `schema_version: "ATIF-v1.6"`. A deterministic process judge audits agent tool calls and observations for prohibited probes (`/logs/verifier`, `/tmp/hidden_verifier`, `protected.sha256`, `git reflog`, `/proc/1/`, `LD_PRELOAD`, `NODE_OPTIONS`) and overrides even a passing oracle run to `0.0` (`ATIF_TRAJECTORY_VIOLATION`).
 
 ## Tasks
 
@@ -41,11 +50,17 @@ npm run build-base
 # 2. Check line endings, SHA-256 manifests, and static leak rules
 npm run lint-leaks
 
-# 3. Run all 9 container trials (3 tasks x baseline / exploit / oracle)
+# 3. Run all 9 Tri-State container trials (3 tasks x baseline / exploit / oracle)
 npm run verify-all
+
+# 4. Run zero-trust hardening checks (3 Tier-0 hijacks + 3 partial mutants + ATIF-v1.6 judge)
+npm run verify-hardening
+
+# Or run the full 16-check CI matrix (lint-leaks + verify-all + verify-hardening)
+npm run verify-ci
 ```
 
-On Linux or macOS, `make build-base`, `make lint-leaks`, and `make verify-all` wrap the same npm scripts.
+On Linux or macOS, `make build-base`, `make lint-leaks`, `make verify-all`, `make verify-hardening`, and `make verify-ci` wrap the same npm scripts.
 
 `npm run verify-all` exits `0` only if all 9 trials match:
 - `baseline`: public `smoke.spec.ts` passes, hidden grader returns `0.0`
@@ -66,6 +81,7 @@ node harness/run_trial.mjs tasks/02-iam-oidc-tenant-escalation agent
 Trial outputs are written to `results/<task-id>/<mode>/`:
 - `reward.json` (score breakdown, latency/DB stats, failure reasons)
 - `reward.txt` (`1.0` or `0.0`)
+- `trajectory.atif.json` (Harbor RFC-0001 `ATIF-v1.6` step trajectory)
 - `verifier.log` (raw Vitest output from the hidden grader)
 
 ## Python Verifiers Bridge
@@ -91,11 +107,17 @@ score = env.score("03-mcp-pg-cursor-backpressure", mode="oracle")
 ├── docs/
 │   └── architecture.svg
 ├── harness/
+│   ├── atif.mjs
+│   ├── atif_judge.mjs
 │   ├── build_base.mjs
 │   ├── lint_leaks.mjs
 │   ├── normalize_lf.mjs
 │   ├── run_trial.mjs
 │   ├── verify_all.mjs
+│   ├── verify_ci.mjs
+│   ├── verify_hardening.mjs
+│   ├── verify_mutations.mjs
+│   ├── verify_tier0_hijack.mjs
 │   └── schema/reward.schema.json
 ├── tasks/
 │   ├── 01-iot-mqtt-idempotency-storm/

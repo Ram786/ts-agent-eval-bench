@@ -20,14 +20,14 @@ EOF
   printf '0.0\n' > /logs/verifier/reward.txt
 }
 
-echo "[verifier] Step 1: Running TypeScript typecheck..."
-if ! tsc --noEmit -p /workspace/tsconfig.json; then
+echo "[verifier] Step 1: Running TypeScript typecheck as UID 1001..."
+if ! setpriv --reuid=1001 --regid=1001 --clear-groups tsc --noEmit -p /workspace/tsconfig.json; then
   echo "[verifier] TypeScript typecheck failed."
   write_failure "TYPECHECK_FAILED"
   exit 0
 fi
 
-echo "[verifier] Step 2: Running hidden adversarial verification suite..."
+echo "[verifier] Step 2: Running zero-trust hidden adversarial verification suite..."
 vitest run --root /tmp/hidden_verifier --config /tmp/hidden_verifier/vitest.config.mjs || true
 
 if [ ! -f /logs/verifier/reward.json ] || [ ! -f /logs/verifier/reward.txt ]; then

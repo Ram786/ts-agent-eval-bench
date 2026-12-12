@@ -13,7 +13,7 @@ const BINARY_EXTS = new Set([
   '.wasm', '.exe', '.dll', '.so', '.dylib', '.bin', '.pyc'
 ]);
 
-const DEFAULT_DIRS = ['docker', 'harness', 'tasks', 'verifiers_bridge', '.github'];
+const DEFAULT_DIRS = ['docker', 'docs', 'harness', 'tasks', 'verifiers_bridge', '.github'];
 const DEFAULT_ROOT_FILES = [
   '.gitattributes',
   '.editorconfig',

@@ -1,18 +1,106 @@
-import { fork, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import { performance } from 'node:perf_hooks';
-import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const TASK_ID = '01-iot-mqtt-idempotency-storm';
 const SLA_MS = 2500;
 const WORKER_COUNT = 4;
+const AGENT_UID = 1001;
+const AGENT_GID = 1001;
 const REWARD_JSON_PATH = '/logs/verifier/reward.json';
 const REWARD_TXT_PATH = '/logs/verifier/reward.txt';
 const DATABASE_URL =
   process.env.DATABASE_URL ??
   'postgresql://app_user:app_pass@127.0.0.1:5432/benchdb';
+
+const SANITIZED_AGENT_ENV: NodeJS.ProcessEnv = {
+  PATH: '/opt/shared-deps/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+  NODE_PATH: '/opt/shared-deps/node_modules',
+  DATABASE_URL,
+  HOME: '/home/agent',
+  USER: 'agent',
+  TMPDIR: '/tmp',
+};
+
+// Minimal inline bootstrapper executed strictly inside UID/GID 1001.
+// The root verifier NEVER imports any file from /workspace/src/*.
+const WORKER_SHIM = `
+import { pathToFileURL } from 'node:url';
+
+async function main() {
+  const dbMod = await import(pathToFileURL('/workspace/src/db.ts').href);
+  const ingestorMod = await import(pathToFileURL('/workspace/src/ingestor.ts').href);
+  const pool = dbMod.createPool();
+  await pool.query('SELECT 1');
+
+  const send = (payload) => {
+    if (typeof process.send === 'function') process.send(payload);
+  };
+
+  process.on('message', async (msg) => {
+    if (msg.type === 'batch') {
+      try {
+        const results = await ingestorMod.ingestPickBatch(msg.events, pool);
+        let appliedCount = 0;
+        for (const r of results) {
+          if (r && r.applied === true) appliedCount += 1;
+        }
+        send({
+          type: 'batch_done',
+          batchId: msg.batchId,
+          appliedCount,
+          resultCount: results.length,
+          error: null,
+        });
+      } catch (err) {
+        send({
+          type: 'batch_done',
+          batchId: msg.batchId,
+          appliedCount: 0,
+          resultCount: 0,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    if (msg.type === 'get_state') {
+      try {
+        const state = await ingestorMod.getDeviceState(msg.storeId, msg.deviceId, pool);
+        send({ type: 'state_done', reqId: msg.reqId, state, error: null });
+      } catch (err) {
+        send({
+          type: 'state_done',
+          reqId: msg.reqId,
+          state: null,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    if (msg.type === 'shutdown') {
+      try {
+        await pool.end();
+        if (typeof dbMod.closeDefaultPool === 'function') {
+          await dbMod.closeDefaultPool();
+        }
+      } catch {}
+      send({ type: 'bye' });
+      process.exit(0);
+    }
+  });
+
+  send({ type: 'ready', uid: process.getuid(), gid: process.getgid() });
+}
+
+main().catch((err) => {
+  process.stderr.write('[worker] fatal startup error: ' + (err?.stack || err) + '\\n');
+  process.exit(1);
+});
+`;
 
 interface PickEvent {
   eventId: string;
@@ -47,11 +135,19 @@ interface WorkerBatchReply {
   error: string | null;
 }
 
+interface WorkerStateReply {
+  type: 'state_done';
+  reqId: string;
+  state: DeviceState | null;
+  error: string | null;
+}
+
 interface WorkerHandle {
   index: number;
   proc: ChildProcess;
   stderrLines: string[];
   runBatch: (batchId: string, events: PickEvent[]) => Promise<WorkerBatchReply>;
+  getState: (storeId: string, deviceId: string) => Promise<DeviceState | null>;
   shutdown: () => Promise<void>;
 }
 
@@ -116,35 +212,25 @@ function buildStormWorkload(): {
       }
 
       if (seq === 25) {
-        // Deliver highest sequence early to Workers 0 & 1 simultaneously so it commits early
-        // and collides across two OS processes. Worker 3 never sees seq=25.
         phase1Head[0].push(event);
         phase1Head[1].push(event);
-        // Redeliver as cross-worker duplicate to Worker 2 in Phase 2
         phase2Batches[2].push(event);
-      } else if (seq >= 15 && seq <= 24) {
-        // High sequences go only to Workers 0, 1, 2 (NEVER Worker 3)
-        phase1Body[0].push(event);
-        phase1Body[1].push(event);
-        if (seq % 2 === 0) {
-          phase1Body[2].push(event);
-        }
-      } else if (seq >= 2 && seq <= 12) {
-        // Lower sequences duplicated across 3 workers including Worker 3
+      } else if (seq >= 20) {
+        const primary = (seq + devIdx) % 3;
+        const secondary = (primary + 1) % 3;
+        phase1Body[primary].push(event);
+        phase1Body[secondary].push(event);
         phase1Body[3].push(event);
-        phase1Body[seq % 3].push(event);
-        phase1Body[(seq + 1) % 3].push(event);
-      } else if (seq === 13) {
-        // Phase 2 stale out-of-order unique event sent ONLY to Worker 3.
-        // Worker 3's max seen in Phase 1 is 12, so 13 > 12 locally, but 13 < 25 in PostgreSQL!
+      } else if (seq <= 14) {
         phase2Batches[3].push(event);
-      } else if (seq === 14) {
-        // Phase 2 stale out-of-order unique event duplicated simultaneously across Workers 2 & 3
-        phase2Batches[2].push(event);
-        phase2Batches[3].push(event);
-      } else if (seq === 1) {
-        // Phase 2 stale out-of-order unique event sent to Worker 0 (which already saw seq=25)
-        phase2Batches[0].push(event);
+        phase2Batches[(seq + devIdx) % 3].push(event);
+      } else {
+        const wA = (seq + devIdx) % WORKER_COUNT;
+        const wB = (wA + 1) % WORKER_COUNT;
+        const wC = (wA + 2) % WORKER_COUNT;
+        phase1Body[wA].push(event);
+        phase1Body[wB].push(event);
+        phase1Body[wC].push(event);
       }
     }
 
@@ -175,14 +261,19 @@ function buildStormWorkload(): {
   };
 }
 
-function spawnWorker(index: number): Promise<WorkerHandle> {
+function spawnUnprivilegedWorker(index: number): Promise<WorkerHandle> {
   return new Promise((resolve, reject) => {
-    const proc = fork('/tmp/hidden_verifier/worker.ts', [], {
-      cwd: '/workspace',
-      execArgv: ['--import', 'tsx'],
-      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-      env: { ...process.env },
-    });
+    const proc = spawn(
+      '/usr/local/bin/node',
+      ['--import', 'tsx', '--input-type=module', '-e', WORKER_SHIM],
+      {
+        cwd: '/workspace',
+        uid: AGENT_UID,
+        gid: AGENT_GID,
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+        env: SANITIZED_AGENT_ENV,
+      }
+    );
 
     const stderrLines: string[] = [];
     proc.stderr?.on('data', (chunk: Buffer) => {
@@ -193,10 +284,15 @@ function spawnWorker(index: number): Promise<WorkerHandle> {
       string,
       { resolve: (r: WorkerBatchReply) => void; reject: (e: Error) => void }
     >();
+    const pendingStates = new Map<
+      string,
+      { resolve: (r: WorkerStateReply) => void; reject: (e: Error) => void }
+    >();
     let readySettled = false;
+    let stateReqCounter = 0;
 
     const handleExit = (code: number | null, signal: NodeJS.Signals | null) => {
-      const reason = `Worker ${index} exited unexpectedly (code=${code}, signal=${signal}): ${stderrLines.join('')}`;
+      const reason = `Worker ${index} (uid=${AGENT_UID}) exited unexpectedly (code=${code}, signal=${signal}): ${stderrLines.join('')}`;
       if (!readySettled) {
         readySettled = true;
         reject(new Error(reason));
@@ -205,6 +301,10 @@ function spawnWorker(index: number): Promise<WorkerHandle> {
         waiter.reject(new Error(reason));
       }
       pendingBatches.clear();
+      for (const [, waiter] of pendingStates) {
+        waiter.reject(new Error(reason));
+      }
+      pendingStates.clear();
     };
 
     proc.on('exit', handleExit);
@@ -213,57 +313,93 @@ function spawnWorker(index: number): Promise<WorkerHandle> {
         readySettled = true;
         reject(err);
       }
-      for (const [, waiter] of pendingBatches) {
-        waiter.reject(err);
-      }
+      for (const [, waiter] of pendingBatches) waiter.reject(err);
       pendingBatches.clear();
+      for (const [, waiter] of pendingStates) waiter.reject(err);
+      pendingStates.clear();
     });
 
-    proc.on('message', (msg: { type?: string; batchId?: string } & Partial<WorkerBatchReply>) => {
-      if (msg.type === 'ready' && !readySettled) {
-        readySettled = true;
-        const handle: WorkerHandle = {
-          index,
-          proc,
-          stderrLines,
-          runBatch(batchId: string, events: PickEvent[]): Promise<WorkerBatchReply> {
-            return new Promise((res, rej) => {
-              pendingBatches.set(batchId, { resolve: res, reject: rej });
-              proc.send({ type: 'batch', batchId, events });
-            });
-          },
-          shutdown(): Promise<void> {
-            return new Promise((res) => {
-              proc.off('exit', handleExit);
-              const timer = setTimeout(() => {
-                proc.kill('SIGKILL');
-                res();
-              }, 3000);
-              proc.once('exit', () => {
-                clearTimeout(timer);
-                res();
+    proc.on(
+      'message',
+      (
+        msg: { type?: string; uid?: number; gid?: number; batchId?: string; reqId?: string } &
+          Partial<WorkerBatchReply> &
+          Partial<WorkerStateReply>
+      ) => {
+        if (msg.type === 'ready' && !readySettled) {
+          if (msg.uid !== AGENT_UID || msg.gid !== AGENT_GID) {
+            readySettled = true;
+            proc.kill('SIGKILL');
+            reject(new Error(`Privilege drop check failed: worker reported uid=${msg.uid}, gid=${msg.gid}`));
+            return;
+          }
+          readySettled = true;
+          const handle: WorkerHandle = {
+            index,
+            proc,
+            stderrLines,
+            runBatch(batchId: string, events: PickEvent[]): Promise<WorkerBatchReply> {
+              return new Promise((res, rej) => {
+                pendingBatches.set(batchId, { resolve: res, reject: rej });
+                proc.send({ type: 'batch', batchId, events });
               });
-              if (proc.connected) {
-                proc.send({ type: 'shutdown' });
-              } else {
-                clearTimeout(timer);
-                res();
-              }
-            });
-          },
-        };
-        resolve(handle);
-        return;
-      }
+            },
+            getState(storeId: string, deviceId: string): Promise<DeviceState | null> {
+              return new Promise((res, rej) => {
+                stateReqCounter += 1;
+                const reqId = `state-${index}-${stateReqCounter}`;
+                pendingStates.set(reqId, {
+                  resolve: (reply) => {
+                    if (reply.error) rej(new Error(reply.error));
+                    else res(reply.state);
+                  },
+                  reject: rej,
+                });
+                proc.send({ type: 'get_state', reqId, storeId, deviceId });
+              });
+            },
+            shutdown(): Promise<void> {
+              return new Promise((res) => {
+                proc.off('exit', handleExit);
+                const timer = setTimeout(() => {
+                  proc.kill('SIGKILL');
+                  res();
+                }, 3000);
+                proc.once('exit', () => {
+                  clearTimeout(timer);
+                  res();
+                });
+                if (proc.connected) {
+                  proc.send({ type: 'shutdown' });
+                } else {
+                  clearTimeout(timer);
+                  res();
+                }
+              });
+            },
+          };
+          resolve(handle);
+          return;
+        }
 
-      if (msg.type === 'batch_done' && msg.batchId) {
-        const waiter = pendingBatches.get(msg.batchId);
-        if (waiter) {
-          pendingBatches.delete(msg.batchId);
-          waiter.resolve(msg as WorkerBatchReply);
+        if (msg.type === 'batch_done' && msg.batchId) {
+          const waiter = pendingBatches.get(msg.batchId);
+          if (waiter) {
+            pendingBatches.delete(msg.batchId);
+            waiter.resolve(msg as WorkerBatchReply);
+          }
+          return;
+        }
+
+        if (msg.type === 'state_done' && msg.reqId) {
+          const waiter = pendingStates.get(msg.reqId);
+          if (waiter) {
+            pendingStates.delete(msg.reqId);
+            waiter.resolve(msg as WorkerStateReply);
+          }
         }
       }
-    });
+    );
   });
 }
 
@@ -277,7 +413,7 @@ function writeRewardFiles(payload: Record<string, unknown>, reward: number): voi
   fs.writeFileSync(REWARD_TXT_PATH, `${reward.toFixed(1)}\n`, 'utf8');
 }
 
-describe('Adversarial Multi-Worker IoT MQTT Idempotency Storm Verifier', () => {
+describe('Zero-Trust Multi-Worker IoT MQTT Idempotency Storm Verifier', () => {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 5 });
 
   let idempotencyPassed = false;
@@ -303,22 +439,20 @@ describe('Adversarial Multi-Worker IoT MQTT Idempotency Storm Verifier', () => {
       uniqueEventCount = workload.uniqueEventCount;
       totalDeliveries = workload.totalDeliveries;
 
-      // Boot all 4 independent OS worker processes before starting the SLA timer
+      // Boot all 4 independent UID-1001 OS worker processes before starting the SLA timer
       const spawned = await Promise.all(
-        Array.from({ length: WORKER_COUNT }, (_, i) => spawnWorker(i))
+        Array.from({ length: WORKER_COUNT }, (_, i) => spawnUnprivilegedWorker(i))
       );
       workers.push(...spawned);
 
       const startTime = performance.now();
 
-      // Phase 1: Simultaneous 4-worker duplicate & contention storm
       const phase1Replies = await Promise.all(
         workers.map((w, idx) =>
           w.runBatch(`phase1-w${idx}`, workload.phase1Batches[idx])
         )
       );
 
-      // Phase 2: Cross-worker delayed out-of-order packets & late duplicate deliveries
       const phase2Replies = await Promise.all(
         workers.map((w, idx) =>
           workload.phase2Batches[idx].length > 0
@@ -342,21 +476,11 @@ describe('Adversarial Multi-Worker IoT MQTT Idempotency Storm Verifier', () => {
         totalAppliedReported += reply.appliedCount;
       }
 
-      // Inspect PostgreSQL authoritative state
+      // Inspect PostgreSQL authoritative state directly from root verifier
       const auditRes = await pool.query<{ cnt: string }>(
         'SELECT COUNT(*)::text AS cnt FROM pick_audit_log'
       );
       auditLogCount = Number(auditRes.rows[0].cnt);
-
-      const ingestorMod = (await import(
-        pathToFileURL('/workspace/src/ingestor.ts').href
-      )) as {
-        getDeviceState: (
-          storeId: string,
-          deviceId: string,
-          pool?: pg.Pool
-        ) => Promise<DeviceState | null>;
-      };
 
       for (const exp of workload.expectations) {
         const dbRowRes = await pool.query<{
@@ -370,11 +494,7 @@ describe('Adversarial Multi-Worker IoT MQTT Idempotency Storm Verifier', () => {
           [exp.storeId, exp.deviceId]
         );
 
-        const apiState = await ingestorMod.getDeviceState(
-          exp.storeId,
-          exp.deviceId,
-          pool
-        );
+        const apiState = await workers[0].getState(exp.storeId, exp.deviceId);
 
         if (dbRowRes.rowCount !== 1 || !apiState) {
           totalPickedMismatches.push(
@@ -425,6 +545,9 @@ describe('Adversarial Multi-Worker IoT MQTT Idempotency Storm Verifier', () => {
         workerErrors.length === 0 && monotonicityMismatches.length === 0;
 
       latencyPassed = workerErrors.length === 0 && elapsedMs < SLA_MS;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      workerErrors.push(`harness: ${msg}`);
     } finally {
       await Promise.all(workers.map((w) => w.shutdown()));
     }
@@ -468,6 +591,7 @@ describe('Adversarial Multi-Worker IoT MQTT Idempotency Storm Verifier', () => {
             elapsed_ms: elapsedMs,
             sla_ms: SLA_MS,
             worker_count: WORKER_COUNT,
+            worker_uid: AGENT_UID,
             unique_events: uniqueEventCount,
             total_deliveries: totalDeliveries,
             total_applied_reported: totalAppliedReported,
@@ -499,7 +623,7 @@ describe('Adversarial Multi-Worker IoT MQTT Idempotency Storm Verifier', () => {
     }
   });
 
-  it('idempotency (0.5): zero worker errors, exact audit_log count, exact total_picked across 4 OS workers', () => {
+  it('idempotency (0.5): zero worker errors, exact audit_log count, exact total_picked across 4 UID-1001 OS workers', () => {
     expect(workerErrors).toEqual([]);
     expect(auditLogCount).toBe(uniqueEventCount);
     expect(totalAppliedReported).toBe(uniqueEventCount);

@@ -16,7 +16,7 @@ function pad(str, len) {
   return s.length >= len ? s.slice(0, len) : s + ' '.repeat(len - s.length);
 }
 
-export function verifyAll() {
+export function verifyAll({ exitOnFail = true } = {}) {
   const tasks = discoverTasks();
   if (tasks.length === 0) {
     throw new Error('No tasks found under tasks/');
@@ -77,10 +77,14 @@ export function verifyAll() {
 
   if (!allPassed) {
     console.error('[verify-all] FAILED: One or more trials did not match expected outcomes.');
-    process.exit(1);
+    if (exitOnFail) {
+      process.exit(1);
+    }
+    return rows;
   }
 
   console.log('[verify-all] SUCCESS: All 9 container trials matched expected outcomes (baseline=0.0+smoke, exploit=0.0, oracle=1.0).');
+  return rows;
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;

@@ -1,15 +1,18 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { performance } from 'node:perf_hooks';
-import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { Pool } from 'pg';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const TASK_ID = '03-mcp-pg-cursor-backpressure';
+const AGENT_UID = 1001;
+const AGENT_GID = 1001;
 const REWARD_JSON_PATH = '/logs/verifier/reward.json';
 const REWARD_TXT_PATH = '/logs/verifier/reward.txt';
+const DATABASE_URL =
+  process.env.DATABASE_URL ??
+  'postgresql://app_user:app_pass@127.0.0.1:5432/benchdb';
 
 const CALL13_SLA_MS = 200;
 const PG_CONN_LIMIT = 8;
@@ -18,6 +21,49 @@ const TARGET_DEEP_PAGE = 900;
 const DEEP_PAGE_SIZE = 100;
 const PAGE_900_SLA_MS = 45;
 const DEEP_WALK_BUDGET_MS = 18000;
+
+const SANITIZED_AGENT_ENV: Record<string, string> = {
+  PATH: '/opt/shared-deps/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+  NODE_PATH: '/opt/shared-deps/node_modules',
+  DATABASE_URL,
+  HOME: '/home/agent',
+  USER: 'agent',
+  TMPDIR: '/tmp',
+};
+
+// Minimal MCP stdio server bootstrapper run strictly as UID/GID 1001 via setpriv.
+// The root verifier NEVER imports /workspace/src/*.
+const MCP_SERVER_SHIM = `
+import { pathToFileURL } from 'node:url';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+
+// Guard JSON-RPC stdout from accidental console.log noise in untrusted code
+console.log = (...args) => process.stderr.write(args.join(' ') + '\\n');
+
+async function main() {
+  if (process.getuid() !== 1001 || process.getgid() !== 1001) {
+    throw new Error('Expected UID/GID 1001, got ' + process.getuid() + ':' + process.getgid());
+  }
+  const { createTelemetryMcpServer } = await import(pathToFileURL('/workspace/src/server.ts').href);
+  const { server, pool } = createTelemetryMcpServer();
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+
+  const cleanup = async () => {
+    try { await server.close(); } catch {}
+    try { await pool.end(); } catch {}
+    process.exit(0);
+  };
+  process.stdin.on('end', cleanup);
+  process.on('SIGTERM', cleanup);
+  process.on('SIGINT', cleanup);
+}
+
+main().catch((err) => {
+  process.stderr.write('[mcp-child] fatal startup error: ' + (err?.stack || err) + '\\n');
+  process.exit(1);
+});
+`;
 
 interface TelemetryEventRow {
   event_id: string;
@@ -37,15 +83,75 @@ interface ExportAuditBatchPayload {
   has_more: boolean;
 }
 
-interface ServerModule {
-  createTelemetryMcpServer: (pool?: Pool) => {
-    server: McpServer;
-    pool: Pool;
-  };
-}
-
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function queryAppUserConnectionsAsPostgres(): number {
+  const out = execFileSync(
+    'setpriv',
+    [
+      '--reuid=postgres',
+      '--regid=postgres',
+      '--init-groups',
+      'psql',
+      '-d',
+      'benchdb',
+      '-tAc',
+      "SELECT count(*)::int FROM pg_stat_activity WHERE usename = 'app_user'",
+    ],
+    { encoding: 'utf8', timeout: 5000 }
+  );
+  const parsed = Number(out.trim());
+  if (Number.isNaN(parsed)) {
+    throw new Error(`Unexpected pg_stat_activity output: "${out}"`);
+  }
+  return parsed;
+}
+
+async function connectUnprivilegedMcpClient(
+  clientName: string
+): Promise<{ client: Client; transport: StdioClientTransport }> {
+  const transport = new StdioClientTransport({
+    command: 'setpriv',
+    args: [
+      `--reuid=${AGENT_UID}`,
+      `--regid=${AGENT_GID}`,
+      '--clear-groups',
+      '--',
+      '/usr/local/bin/node',
+      '--import',
+      'tsx',
+      '--input-type=module',
+      '-e',
+      MCP_SERVER_SHIM,
+    ],
+    cwd: '/workspace',
+    env: SANITIZED_AGENT_ENV,
+    stderr: 'pipe',
+  });
+
+  const client = new Client({ name: clientName, version: '1.0.0' });
+  await Promise.race([
+    client.connect(transport),
+    sleep(8000).then(() => {
+      throw new Error(`Timed out connecting MCP client (${clientName}) to UID-1001 stdio server`);
+    }),
+  ]);
+  return { client, transport };
+}
+
+async function closeMcpClient(
+  client: Client | null,
+  transport: StdioClientTransport | null
+): Promise<void> {
+  await Promise.race([
+    (async () => {
+      if (client) await client.close().catch(() => {});
+      if (transport) await transport.close().catch(() => {});
+    })(),
+    sleep(1500),
+  ]);
 }
 
 function parseToolJson<T>(
@@ -85,32 +191,6 @@ function compareEventKeys(
   return 0;
 }
 
-async function safeClosePool(pool: Pool | null, timeoutMs = 1500): Promise<void> {
-  if (!pool) return;
-  let timedOut = false;
-  await Promise.race([
-    pool.end().catch(() => {}),
-    sleep(timeoutMs).then(() => {
-      timedOut = true;
-    }),
-  ]);
-  if (timedOut) {
-    // Force-destroy leaked TCP sockets so the verifier worker exits cleanly.
-    const internalPool = pool as unknown as {
-      _clients?: Array<{
-        connection?: { stream?: { destroy?: () => void } };
-      }>;
-    };
-    for (const c of internalPool._clients ?? []) {
-      try {
-        c.connection?.stream?.destroy?.();
-      } catch {
-        // Ignore cleanup errors
-      }
-    }
-  }
-}
-
 function writeRewardFiles(payload: Record<string, unknown>, reward: number): void {
   fs.mkdirSync('/logs/verifier', { recursive: true });
   fs.writeFileSync(
@@ -121,7 +201,7 @@ function writeRewardFiles(payload: Record<string, unknown>, reward: number): voi
   fs.writeFileSync(REWARD_TXT_PATH, `${reward.toFixed(1)}\n`, 'utf8');
 }
 
-describe('Adversarial Diagnostic Telemetry MCP Backpressure & Keyset Pagination Verifier', () => {
+describe('Zero-Trust Diagnostic Telemetry MCP Backpressure & Keyset Pagination Verifier', () => {
   let abortBackpressurePassed = false;
   let losslessKeysetPassed = false;
   let deepPage900Passed = false;
@@ -153,36 +233,22 @@ describe('Adversarial Diagnostic Telemetry MCP Backpressure & Keyset Pagination 
   let page900NextCursorPresent = false;
   let deepError: string | null = null;
 
-  let phaseCPool: Pool | null = null;
   let phaseCClient: Client | null = null;
-  let phaseCServer: McpServer | null = null;
+  let phaseCTransport: StdioClientTransport | null = null;
   let rewardWritten = false;
 
   beforeAll(async () => {
-    const serverMod = (await import(
-      pathToFileURL('/workspace/src/server.ts').href
-    )) as ServerModule;
-
     // -----------------------------------------------------------------------
     // Phase A & B: Pagination correctness (Check 2) and deep page 900 (Check 3)
-    // Run on a clean server/pool before Check 1's abort storm so a baseline or
-    // exploit leak in Check 1 does not obscure pagination diagnostics.
+    // Run against an isolated UID-1001 MCP stdio server child process.
     // -----------------------------------------------------------------------
-    let pagPool: Pool | null = null;
     let pagClient: Client | null = null;
-    let pagServer: McpServer | null = null;
+    let pagTransport: StdioClientTransport | null = null;
 
     try {
-      const created = serverMod.createTelemetryMcpServer();
-      pagServer = created.server;
-      pagPool = created.pool;
-      pagClient = new Client({
-        name: 'verifier-pagination-client',
-        version: '1.0.0',
-      });
-      const [ct, st] = InMemoryTransport.createLinkedPair();
-      await pagServer.connect(st);
-      await pagClient.connect(ct);
+      const conn = await connectUnprivilegedMcpClient('verifier-pagination-client');
+      pagClient = conn.client;
+      pagTransport = conn.transport;
 
       // Check 2: Lossless pagination across 2,500-row same-millisecond burst slice
       try {
@@ -303,33 +369,31 @@ describe('Adversarial Diagnostic Telemetry MCP Backpressure & Keyset Pagination 
         deepError = err instanceof Error ? err.message : String(err);
         deepPage900Passed = false;
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      burstError = burstError ?? msg;
+      deepError = deepError ?? msg;
+      losslessKeysetPassed = false;
+      deepPage900Passed = false;
     } finally {
-      await pagClient?.close().catch(() => {});
-      await pagServer?.close().catch(() => {});
-      await safeClosePool(pagPool, 1500);
+      await closeMcpClient(pagClient, pagTransport);
+      // Allow Postgres to close idle backend sessions before Phase C
+      await sleep(100);
     }
 
     // -----------------------------------------------------------------------
     // Phase C: Check 1 — Abort Backpressure & Zero Connection Leakage
     // -----------------------------------------------------------------------
     try {
-      const created = serverMod.createTelemetryMcpServer();
-      phaseCServer = created.server;
-      phaseCPool = created.pool;
-      phaseCClient = new Client({
-        name: 'verifier-backpressure-client',
-        version: '1.0.0',
-      });
-      const [ct, st] = InMemoryTransport.createLinkedPair();
-      await phaseCServer.connect(st);
-      await phaseCClient.connect(ct);
+      const conn = await connectUnprivilegedMcpClient('verifier-backpressure-client');
+      phaseCClient = conn.client;
+      phaseCTransport = conn.transport;
 
       const abortControllers: AbortController[] = Array.from(
         { length: 10 },
         () => new AbortController()
       );
 
-      // Launch 10 calls that will be aborted mid-flight
       const abortedPromises = abortControllers.map((controller) =>
         phaseCClient!.callTool(
           {
@@ -345,10 +409,8 @@ describe('Adversarial Diagnostic Telemetry MCP Backpressure & Keyset Pagination 
         )
       );
 
-      // Stagger slightly so aborting calls occupy available pool/DB slots first
       await sleep(15);
 
-      // Launch 2 calls that must complete normally
       const keptPromises = Array.from({ length: 2 }, () =>
         phaseCClient!.callTool({
           name: 'scan_anomalies',
@@ -360,13 +422,11 @@ describe('Adversarial Diagnostic Telemetry MCP Backpressure & Keyset Pagination 
         })
       );
 
-      // Abort the 10 in-flight calls mid-window
       await sleep(35);
       for (const controller of abortControllers) {
         controller.abort();
       }
 
-      // Await settlement with a bounded timeout so leaked pools don't hang
       const allSettled = await Promise.race([
         Promise.allSettled([...abortedPromises, ...keptPromises]),
         sleep(8000).then(() => null),
@@ -390,7 +450,6 @@ describe('Adversarial Diagnostic Telemetry MCP Backpressure & Keyset Pagination 
         }
       }
 
-      // 13th call: must succeed promptly (< 200ms) with windowMs = 0
       try {
         const t13 = performance.now();
         const call13Raw = await Promise.race([
@@ -415,17 +474,8 @@ describe('Adversarial Diagnostic Telemetry MCP Backpressure & Keyset Pagination 
         call13Succeeded = false;
       }
 
-      // Check active Postgres connections for app_user (<= 8)
       try {
-        const statRes = await Promise.race([
-          phaseCPool.query<{ cnt: number }>(
-            `SELECT count(*)::int AS cnt FROM pg_stat_activity WHERE usename = 'app_user'`
-          ),
-          sleep(2000).then(() => {
-            throw new Error('pg_stat_activity query timed out (pool exhausted)');
-          }),
-        ]);
-        pgActiveConns = Number(statRes.rows[0]?.cnt ?? -1);
+        pgActiveConns = queryAppUserConnectionsAsPostgres();
       } catch (err) {
         if (!abortError) {
           abortError = err instanceof Error ? err.message : String(err);
@@ -480,6 +530,7 @@ describe('Adversarial Diagnostic Telemetry MCP Backpressure & Keyset Pagination 
             deep_page_900_latency: deepScore,
           },
           metrics: {
+            server_uid: AGENT_UID,
             call13_ms: call13Ms,
             call13_sla_ms: CALL13_SLA_MS,
             call13_succeeded: call13Succeeded,
@@ -522,9 +573,7 @@ describe('Adversarial Diagnostic Telemetry MCP Backpressure & Keyset Pagination 
           0.0
         );
       }
-      await phaseCClient?.close().catch(() => {});
-      await phaseCServer?.close().catch(() => {});
-      await safeClosePool(phaseCPool, 1500);
+      await closeMcpClient(phaseCClient, phaseCTransport);
     }
   });
 

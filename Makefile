@@ -1,4 +1,4 @@
-.PHONY: normalize-lf build-base lint-leaks verify-all
+.PHONY: normalize-lf build-base lint-leaks verify-all verify-hardening verify-ci
 
 normalize-lf:
 	npm run normalize-lf
@@ -11,3 +11,9 @@ lint-leaks:
 
 verify-all:
 	npm run verify-all
+
+verify-hardening:
+	npm run verify-hardening
+
+verify-ci:
+	npm run verify-ci
