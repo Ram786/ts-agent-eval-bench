@@ -133,3 +133,9 @@ score = env.score("03-mcp-pg-cursor-backpressure", mode="oracle")
 ## License
 
 MIT — see [LICENSE](LICENSE).
+## Author
+
+**Ramkumar Gupta** — Lead Software Engineer at Chargebee (ex-7-Eleven Global Solution Centre)
+- Portfolio: [https://www.ramkg.dev/](https://www.ramkg.dev/)
+- LinkedIn: [https://www.linkedin.com/in/ramkumar-gupta/](https://www.linkedin.com/in/ramkumar-gupta/)
+- GitHub: [https://github.com/Ram786](https://github.com/Ram786)
